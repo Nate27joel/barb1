@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Catch-all default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable general security helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUser(data) {
+      return data.id is string && data.id.size() <= 128
+        && data.email is string && data.email.size() <= 128
+        && data.fullName is string && data.fullName.size() <= 128
+        && data.phone is string && data.phone.size() <= 64
+        && data.role is string && (data.role == 'client' || data.role == 'professional' || data.role == 'admin')
+        && data.isVerified is bool
+        && data.verificationStatus is string && (data.verificationStatus == 'pending' || data.verificationStatus == 'verified' || data.verificationStatus == 'rejected' || data.verificationStatus == 'suspended' || data.verificationStatus == 'banned')
+        && (!data.keys().contains('avatarUrl') || (data.avatarUrl is string && data.avatarUrl.size() <= 512))
+        && (!data.keys().contains('nin') || (data.nin is string && data.nin.size() <= 32));
+    }
+
+    // Match users collection
+    match /users/{userId} {
+      // Allow any signed-in user to retrieve a profile (e.g. for booking lists, stylist queries)
+      allow get: if isSignedIn();
+      
+      // Strict list rules to prevent scraping of emails, phones, and metadata
+      allow list: if isSignedIn() && resource.data.id == request.auth.uid;
+
+      // Create new user profile
+      allow create: if isSignedIn() && isOwner(userId) && isValidId(userId)
+        && incoming().keys().hasAll(['id', 'email', 'fullName', 'phone', 'role', 'isVerified', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && incoming().keys().size() >= 9 && incoming().keys().size() <= 11
+        && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Update user profile actions
+      allow update: if isSignedIn() && isOwner(userId) && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit Profile Info (can only change a specific list of fields)
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatarUrl', 'nin', 'updatedAt'])
+        );
+
+      // Disable client deletes
+      allow delete: if false;
+    }
+  }
+}
